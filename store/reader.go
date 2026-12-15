@@ -10,6 +10,7 @@ import (
 
 	"github.com/Azure/azure-kusto-go/azkustodata"
 	"github.com/Azure/azure-kusto-go/azkustodata/kql"
+	"github.com/dodopizza/jaeger-kusto/internal/kqlstring"
 	kustoquery "github.com/Azure/azure-kusto-go/azkustodata/query"
 	"github.com/jaegertracing/jaeger/model"
 	"github.com/jaegertracing/jaeger/storage/spanstore"
@@ -73,7 +74,7 @@ func addTagFilter(b *kql.Builder, k, v string) *kql.Builder {
 	switch k {
 	case "otel.status_code":
 		if kustoVal, ok := otelStatusCodeToKusto[v]; ok {
-			b = b.AddLiteral("SpanStatus == ").AddString(kustoVal).AddLiteral(" or ")
+			b = b.AddLiteral("SpanStatus == ").AddUnsafe(kqlstring.Quote(kustoVal)).AddLiteral(" or ")
 		}
 	case "error":
 		if v == "true" {
@@ -81,11 +82,13 @@ func addTagFilter(b *kql.Builder, k, v string) *kql.Builder {
 		}
 	case "span.kind":
 		if kustoVal, ok := spanKindToKusto[v]; ok {
-			b = b.AddLiteral("SpanKind == ").AddString(kustoVal).AddLiteral(" or ")
+			b = b.AddLiteral("SpanKind == ").AddUnsafe(kqlstring.Quote(kustoVal)).AddLiteral(" or ")
 		}
 	}
-	return b.AddLiteral("TraceAttributes[").AddString(k).AddLiteral("] == ").AddString(v).
-		AddLiteral(" or ResourceAttributes[").AddString(k).AddLiteral("] == ").AddString(v)
+	// kqlstring.Quote is used instead of AddString, whose escaping of non-BMP characters is invalid KQL.
+	qk, qv := kqlstring.Quote(k), kqlstring.Quote(v)
+	return b.AddLiteral("TraceAttributes[").AddUnsafe(qk).AddLiteral("] == ").AddUnsafe(qv).
+		AddLiteral(" or ResourceAttributes[").AddUnsafe(qk).AddLiteral("] == ").AddUnsafe(qv)
 }
 
 // GetTrace finds trace by TraceID

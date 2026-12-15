@@ -30,6 +30,11 @@ func TestAddTagFilter(t *testing.T) {
 			k:    `a']`, v: `x' or 1==1 //"\`,
 			want: ` | where TraceAttributes["a\']"] == "x\' or 1==1 //\"\\" or ResourceAttributes["a\']"] == "x\' or 1==1 //\"\\"`,
 		},
+		{
+			name: "non-BMP characters are kept as-is",
+			k:    "user.mood", v: "happy 😀",
+			want: ` | where TraceAttributes["user.mood"] == "happy 😀" or ResourceAttributes["user.mood"] == "happy 😀"`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
