@@ -217,8 +217,8 @@ func containsSpanName(groupBy []string) bool {
 }
 
 func escapeKustoString(s string) string {
-	// In KQL, single quotes inside single-quoted string literals are escaped by doubling them.
-	return strings.ReplaceAll(s, "'", "''")
+	// Escape backslashes and single quotes for use inside a single-quoted KQL string literal.
+	return strings.NewReplacer(`\`, `\\`, "'", `\'`).Replace(s)
 }
 
 func quoteStrings(ss []string) []string {

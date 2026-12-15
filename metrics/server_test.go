@@ -189,3 +189,7 @@ func TestContainsSpanName(t *testing.T) {
 	assert.False(t, containsSpanName([]string{"service_name"}))
 	assert.False(t, containsSpanName(nil))
 }
+
+func TestQuoteStringsEscapesSpecialCharacters(t *testing.T) {
+	assert.Equal(t, []string{`'svc'`, `'a\'b'`, `'x\\\' | take 1'`}, quoteStrings([]string{"svc", "a'b", `x\' | take 1`}))
+}
