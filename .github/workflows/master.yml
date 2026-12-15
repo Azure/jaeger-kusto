@@ -15,6 +15,9 @@ on:
       - "*.md"
       - "**/*.md"
 
+permissions:
+  contents: read
+
 jobs:
   golangci-lint:
     if: "!contains(github.event.head_commit.message, 'skip ci')"
@@ -22,6 +25,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@0717577d45739eb3c851188b29f50ed6c0b2194e # v2.8.0
+        with:
+          persist-credentials: false
       - name: golangci-lint
         uses: golangci/golangci-lint-action@5c56cd6c9dc07901af25baab6f2b0d9f3b7c3018 # v2.5.2
         with:
@@ -41,6 +46,8 @@ jobs:
 
       - name: Check out code into the Go module directory
         uses: actions/checkout@0717577d45739eb3c851188b29f50ed6c0b2194e # v2.8.0
+        with:
+          persist-credentials: false
 
       - uses: actions/cache@8492260343ad570701412c2f464a5877dc76bace # v2
         with:
