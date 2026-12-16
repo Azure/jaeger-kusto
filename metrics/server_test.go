@@ -205,6 +205,21 @@ func TestParsedLabelsEscapedOnceInQuery(t *testing.T) {
 	assert.Contains(t, q, `where ServiceName in~ ('svc\\agent', 'it\'s')`)
 }
 
+func TestEmptyEqualityServiceFilterKept(t *testing.T) {
+	reader := NewKustoMetricsReader(KustoMetricsReaderConfig{
+		Client:      &mockKustoClient{},
+		Database:    "testdb",
+		TraceTable:  "OTELTraces",
+		MetricsView: "SpanMetrics",
+		Logger:      hclog.NewNullLogger(),
+	})
+	parsed, err := ParsePromQL(`sum(rate(calls_total{service_name = ""}[10m])) by (service_name)`)
+	require.NoError(t, err)
+
+	q := reader.buildBaseQuery(parsed, time.Unix(0, 0), time.Unix(60, 0), time.Minute)
+	assert.Contains(t, q, `where ServiceName in~ ('')`)
+}
+
 func TestQuoteStringsEscapesSpecialCharacters(t *testing.T) {
 	assert.Equal(t, []string{`'svc'`, `'a\'b'`, `'x\\\' | take 1'`, `'svc😀'`}, quoteStrings([]string{"svc", "a'b", `x\' | take 1`, "svc😀"}))
 }

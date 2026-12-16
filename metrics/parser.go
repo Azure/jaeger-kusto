@@ -34,17 +34,19 @@ const promStringLit = `"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|` + "`[^`]*`"
 // selectorBody matches the inside of a {} selector; quoted values may contain } and ,.
 const selectorBody = `((?:[^{}"'` + "`" + `]|` + promStringLit + `)*)`
 
-// Regex patterns for the 3 PromQL query shapes Jaeger generates.
+// Regex patterns for the 3 PromQL query shapes Jaeger generates. They are
+// anchored at the start so a malformed leading expression is not skipped; the
+// error-rate query matches its numerator and ignores the "/ denominator" tail.
 var (
 	// histogram_quantile(0.95, sum(rate(duration_milliseconds_bucket{service_name =~ "svc1|svc2", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name, span_name, le))
 	latencyRe = regexp.MustCompile(
-		`histogram_quantile\(\s*([0-9.]+)\s*,\s*sum\(rate\((\w+)_bucket\{` + selectorBody + `\}\[([^\]]+)\]\)\)\s*by\s*\(([^)]+)\)\)`,
+		`^\s*histogram_quantile\(\s*([0-9.]+)\s*,\s*sum\(rate\((\w+)_bucket\{` + selectorBody + `\}\[([^\]]+)\]\)\)\s*by\s*\(([^)]+)\)\)`,
 	)
 
 	// sum(rate(calls_total{service_name =~ "svc1|svc2", status_code = "STATUS_CODE_ERROR", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name)
 	// sum(rate(calls_total{service_name =~ "svc1|svc2", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name)
 	callRateRe = regexp.MustCompile(
-		`sum\(rate\((\w+)\{` + selectorBody + `\}\[([^\]]+)\]\)\)\s*by\s*\(([^)]+)\)`,
+		`^\s*sum\(rate\((\w+)\{` + selectorBody + `\}\[([^\]]+)\]\)\)\s*by\s*\(([^)]+)\)`,
 	)
 
 	// One label matcher at the start of the remaining selector, followed by a comma or the end.
@@ -146,11 +148,11 @@ func parseLabels(s string) (map[string]labelMatcher, error) {
 // unescaped | and \X escapes of non-alphanumeric characters are removed. Any
 // other regex syntax is kept as literal text rather than rejected.
 func (lm labelMatcher) values() []string {
-	if lm.value == "" {
-		return nil
-	}
 	if lm.op == "=" {
 		return []string{lm.value}
+	}
+	if lm.value == "" {
+		return nil
 	}
 	var result []string
 	var cur strings.Builder

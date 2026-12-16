@@ -243,3 +243,15 @@ func TestParsePromQL_RejectsInvalidSelectors(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"svc\nblue"}, parsed.Services)
 }
+
+func TestParsePromQL_JaegerErrorRateShape(t *testing.T) {
+	valid := `sum(rate(calls_total{service_name =~ "svc1", status_code = "STATUS_CODE_ERROR", span_kind =~ "SPAN_KIND_SERVER", }[10m])) by (service_name) / sum(rate(calls_total{service_name =~ "svc1", span_kind =~ "SPAN_KIND_SERVER", }[10m])) by (service_name)`
+	parsed, err := ParsePromQL(valid)
+	require.NoError(t, err)
+	assert.Equal(t, QueryTypeErrorRate, parsed.Type)
+	assert.Equal(t, []string{"svc1"}, parsed.Services)
+
+	malformedNumerator := "sum(rate(calls_total{service_name =~ \"svc\n1\", status_code = \"STATUS_CODE_ERROR\"}[10m])) by (service_name) / sum(rate(calls_total{service_name =~ \"svc1\"}[10m])) by (service_name)"
+	_, err = ParsePromQL(malformedNumerator)
+	assert.Error(t, err)
+}
