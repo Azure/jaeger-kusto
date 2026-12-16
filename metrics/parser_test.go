@@ -1,6 +1,9 @@
 package metrics
 
 import (
+	"fmt"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -188,4 +191,55 @@ func TestParsePromQL_DecodesLabelStringLiterals(t *testing.T) {
 func TestParsePromQL_InvalidLabelEscape(t *testing.T) {
 	_, err := ParsePromQL(`sum(rate(calls_total{service_name =~ "svc\q"}[10m])) by (service_name)`)
 	assert.Error(t, err)
+}
+
+// Mirrors how Jaeger's Prometheus metrics reader builds the service filter:
+// regexp.QuoteMeta per name, joined with |, formatted with %q.
+func TestParsePromQL_JaegerQuotedServiceNames(t *testing.T) {
+	names := []string{`svc\agent`, "a|b.c", "plain"}
+	quoted := make([]string, len(names))
+	for i, n := range names {
+		quoted[i] = regexp.QuoteMeta(n)
+	}
+	query := fmt.Sprintf(`sum(rate(calls_total{service_name =~ %q, span_kind =~ %q}[10m])) by (service_name)`,
+		strings.Join(quoted, "|"), "SPAN_KIND_SERVER|SPAN_KIND_CLIENT")
+
+	parsed, err := ParsePromQL(query)
+	require.NoError(t, err)
+	assert.Equal(t, names, parsed.Services)
+	assert.Equal(t, []string{"SPAN_KIND_SERVER", "SPAN_KIND_CLIENT"}, parsed.SpanKinds)
+}
+
+func TestParsePromQL_EqualityMatcherIsSingleLiteral(t *testing.T) {
+	parsed, err := ParsePromQL(`sum(rate(calls_total{service_name = "a|b\\.c"}[10m])) by (service_name)`)
+	require.NoError(t, err)
+	assert.Equal(t, []string{`a|b\.c`}, parsed.Services)
+}
+
+func TestParsePromQL_QuotedBracesAndCommas(t *testing.T) {
+	parsed, err := ParsePromQL(`histogram_quantile(0.95, sum(rate(duration_milliseconds_bucket{service_name = "svc}blue, x", span_kind =~ 'SPAN_KIND_SERVER', }[10m])) by (service_name, le))`)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"svc}blue, x"}, parsed.Services)
+	assert.Equal(t, []string{"SPAN_KIND_SERVER"}, parsed.SpanKinds)
+}
+
+func TestParsePromQL_NegativeMatchersIgnored(t *testing.T) {
+	parsed, err := ParsePromQL(`sum(rate(calls_total{service_name =~ "svc1", status_code != "STATUS_CODE_ERROR"}[10m])) by (service_name)`)
+	require.NoError(t, err)
+	assert.Equal(t, QueryTypeCallRate, parsed.Type)
+	assert.Equal(t, []string{"svc1"}, parsed.Services)
+}
+
+func TestParsePromQL_RejectsInvalidSelectors(t *testing.T) {
+	for _, sel := range []string{
+		"service_name = \"svc\nblue\"",
+		"service_name = 'svc\nblue'",
+		`service_name ~ "svc"`,
+	} {
+		_, err := ParsePromQL(`sum(rate(calls_total{` + sel + `}[10m])) by (service_name)`)
+		assert.Error(t, err, sel)
+	}
+	parsed, err := ParsePromQL("sum(rate(calls_total{service_name = `svc\nblue`}[10m])) by (service_name)")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"svc\nblue"}, parsed.Services)
 }
