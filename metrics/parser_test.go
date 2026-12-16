@@ -164,3 +164,28 @@ func TestParseStepDuration(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 60*time.Second, d)
 }
+
+func TestParsePromQL_DecodesLabelStringLiterals(t *testing.T) {
+	tests := map[string]string{
+		`"svc\\agent"`: `svc\agent`,
+		`"a\"b"`:       `a"b`,
+		`"it's"`:       `it's`,
+		`'it\'s'`:      `it's`,
+		`'say "hi"'`:   `say "hi"`,
+		`"\u00fc\x41"`: "üA",
+		"`raw\\path`":  `raw\path`,
+		`"svc😀"`:       "svc😀",
+	}
+	for lit, want := range tests {
+		query := `sum(rate(calls_total{service_name =~ ` + lit + `, span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name)`
+		parsed, err := ParsePromQL(query)
+		require.NoError(t, err, lit)
+		assert.Equal(t, []string{want}, parsed.Services, lit)
+		assert.Equal(t, []string{"SPAN_KIND_SERVER"}, parsed.SpanKinds, lit)
+	}
+}
+
+func TestParsePromQL_InvalidLabelEscape(t *testing.T) {
+	_, err := ParsePromQL(`sum(rate(calls_total{service_name =~ "svc\q"}[10m])) by (service_name)`)
+	assert.Error(t, err)
+}
