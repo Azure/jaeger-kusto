@@ -3,6 +3,7 @@ package metrics
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -26,22 +27,37 @@ type ParsedQuery struct {
 	GroupBy    []string // e.g. ["service_name"] or ["service_name","span_name"]
 }
 
-// Regex patterns for the 3 PromQL query shapes Jaeger generates.
+// PromQL string literal: Go-style escapes in double or single quotes (no raw
+// newlines), raw content in backticks.
+const promStringLit = `"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|` + "`[^`]*`"
+
+// selectorBody matches the inside of a {} selector; quoted values may contain } and ,.
+const selectorBody = `((?:[^{}"'` + "`" + `]|` + promStringLit + `)*)`
+
+// Regex patterns for the 3 PromQL query shapes Jaeger generates. They are
+// anchored at the start so a malformed leading expression is not skipped; the
+// error-rate query matches its numerator and ignores the "/ denominator" tail.
 var (
 	// histogram_quantile(0.95, sum(rate(duration_milliseconds_bucket{service_name =~ "svc1|svc2", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name, span_name, le))
 	latencyRe = regexp.MustCompile(
-		`histogram_quantile\(\s*([0-9.]+)\s*,\s*sum\(rate\((\w+)_bucket\{([^}]*)\}\[([^\]]+)\]\)\)\s*by\s*\(([^)]+)\)\)`,
+		`^\s*histogram_quantile\(\s*([0-9.]+)\s*,\s*sum\(rate\((\w+)_bucket\{` + selectorBody + `\}\[([^\]]+)\]\)\)\s*by\s*\(([^)]+)\)\)`,
 	)
 
 	// sum(rate(calls_total{service_name =~ "svc1|svc2", status_code = "STATUS_CODE_ERROR", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name)
 	// sum(rate(calls_total{service_name =~ "svc1|svc2", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name)
 	callRateRe = regexp.MustCompile(
-		`sum\(rate\((\w+)\{([^}]*)\}\[([^\]]+)\]\)\)\s*by\s*\(([^)]+)\)`,
+		`^\s*sum\(rate\((\w+)\{` + selectorBody + `\}\[([^\]]+)\]\)\)\s*by\s*\(([^)]+)\)`,
 	)
 
-	// Label matchers inside the {} block
-	labelRe = regexp.MustCompile(`(\w+)\s*=~?\s*"([^"]*)"`)
+	// One label matcher at the start of the remaining selector, followed by a comma or the end.
+	labelMatcherRe = regexp.MustCompile(`^\s*(\w+)\s*(=~|!=|!~|=)\s*(` + promStringLit + `)\s*(?:,|$)`)
 )
+
+// labelMatcher is a decoded `label op "value"` matcher.
+type labelMatcher struct {
+	op    string
+	value string
+}
 
 // ParsePromQL parses a Jaeger-generated PromQL query into a ParsedQuery.
 func ParsePromQL(query string) (*ParsedQuery, error) {
@@ -53,7 +69,10 @@ func ParsePromQL(query string) (*ParsedQuery, error) {
 		if err != nil {
 			return nil, fmt.Errorf("invalid quantile %q: %w", m[1], err)
 		}
-		labels := parseLabels(m[3])
+		labels, err := parseLabels(m[3])
+		if err != nil {
+			return nil, err
+		}
 		rateWindow, err := parsePromDuration(m[4])
 		if err != nil {
 			return nil, fmt.Errorf("invalid rate window %q: %w", m[4], err)
@@ -65,8 +84,8 @@ func ParsePromQL(query string) (*ParsedQuery, error) {
 		return &ParsedQuery{
 			Type:       QueryTypeLatency,
 			Quantile:   quantile,
-			Services:   splitPipe(labels["service_name"]),
-			SpanKinds:  splitPipe(labels["span_kind"]),
+			Services:   labels["service_name"].values(),
+			SpanKinds:  labels["span_kind"].values(),
 			RateWindow: rateWindow,
 			GroupBy:    groupBy,
 		}, nil
@@ -74,7 +93,10 @@ func ParsePromQL(query string) (*ParsedQuery, error) {
 
 	// Try call rate / error rate pattern
 	if m := callRateRe.FindStringSubmatch(query); m != nil {
-		labels := parseLabels(m[2])
+		labels, err := parseLabels(m[2])
+		if err != nil {
+			return nil, err
+		}
 		rateWindow, err := parsePromDuration(m[3])
 		if err != nil {
 			return nil, fmt.Errorf("invalid rate window %q: %w", m[3], err)
@@ -88,8 +110,8 @@ func ParsePromQL(query string) (*ParsedQuery, error) {
 
 		return &ParsedQuery{
 			Type:       qtype,
-			Services:   splitPipe(labels["service_name"]),
-			SpanKinds:  splitPipe(labels["span_kind"]),
+			Services:   labels["service_name"].values(),
+			SpanKinds:  labels["span_kind"].values(),
 			RateWindow: rateWindow,
 			GroupBy:    groupBy,
 		}, nil
@@ -98,31 +120,97 @@ func ParsePromQL(query string) (*ParsedQuery, error) {
 	return nil, fmt.Errorf("unrecognized PromQL query pattern: %s", query)
 }
 
-func parseLabels(s string) map[string]string {
-	labels := make(map[string]string)
-	for _, m := range labelRe.FindAllStringSubmatch(s, -1) {
-		labels[m[1]] = m[2]
+// parseLabels parses the matchers of a selector. Only = and =~ matchers are
+// kept; negative matchers are ignored.
+func parseLabels(s string) (map[string]labelMatcher, error) {
+	labels := make(map[string]labelMatcher)
+	for strings.TrimSpace(s) != "" {
+		m := labelMatcherRe.FindStringSubmatch(s)
+		if m == nil {
+			return nil, fmt.Errorf("invalid label matcher in %q", s)
+		}
+		s = s[len(m[0]):]
+		if m[2] != "=" && m[2] != "=~" {
+			continue
+		}
+		v, err := unquotePromString(m[3])
+		if err != nil {
+			return nil, fmt.Errorf("invalid value for label %q: %w", m[1], err)
+		}
+		labels[m[1]] = labelMatcher{op: m[2], value: v}
 	}
-	return labels
+	return labels, nil
+}
+
+// values returns the literal values a matcher selects. An = matcher is a single
+// literal. An =~ matcher is treated as an alternation of literals, the form
+// Jaeger emits (regexp.QuoteMeta on each name, joined with |): it is split on
+// unescaped | and \X escapes of non-alphanumeric characters are removed. Any
+// other regex syntax is kept as literal text rather than rejected.
+func (lm labelMatcher) values() []string {
+	if lm.op == "=" {
+		return []string{lm.value}
+	}
+	if lm.value == "" {
+		return nil
+	}
+	var result []string
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() > 0 {
+			result = append(result, cur.String())
+		}
+		cur.Reset()
+	}
+	for i := 0; i < len(lm.value); i++ {
+		c := lm.value[i]
+		switch {
+		case c == '\\' && i+1 < len(lm.value) && !isASCIIAlnum(lm.value[i+1]):
+			i++
+			cur.WriteByte(lm.value[i])
+		case c == '|':
+			flush()
+		default:
+			cur.WriteByte(c)
+		}
+	}
+	flush()
+	return result
+}
+
+func isASCIIAlnum(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+// unquotePromString decodes a PromQL string literal. PromQL uses Go escape
+// rules inside double and single quotes; backtick strings are raw.
+func unquotePromString(lit string) (string, error) {
+	if len(lit) < 2 {
+		return "", fmt.Errorf("invalid string literal %s", lit)
+	}
+	quote := lit[0]
+	body := lit[1 : len(lit)-1]
+	if quote == '`' {
+		return body, nil
+	}
+	var sb strings.Builder
+	for len(body) > 0 {
+		r, multibyte, tail, err := strconv.UnquoteChar(body, quote)
+		if err != nil {
+			return "", fmt.Errorf("invalid string literal %s: %w", lit, err)
+		}
+		if multibyte {
+			sb.WriteRune(r)
+		} else {
+			sb.WriteByte(byte(r))
+		}
+		body = tail
+	}
+	return sb.String(), nil
 }
 
 func parseCSV(s string) []string {
 	parts := strings.Split(s, ",")
-	result := make([]string, 0, len(parts))
-	for _, p := range parts {
-		p = strings.TrimSpace(p)
-		if p != "" {
-			result = append(result, p)
-		}
-	}
-	return result
-}
-
-func splitPipe(s string) []string {
-	if s == "" {
-		return nil
-	}
-	parts := strings.Split(s, "|")
 	result := make([]string, 0, len(parts))
 	for _, p := range parts {
 		p = strings.TrimSpace(p)

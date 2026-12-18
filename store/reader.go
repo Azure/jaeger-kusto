@@ -10,6 +10,7 @@ import (
 
 	"github.com/Azure/azure-kusto-go/azkustodata"
 	"github.com/Azure/azure-kusto-go/azkustodata/kql"
+	"github.com/dodopizza/jaeger-kusto/internal/kqlstring"
 	kustoquery "github.com/Azure/azure-kusto-go/azkustodata/query"
 	"github.com/jaegertracing/jaeger/model"
 	"github.com/jaegertracing/jaeger/storage/spanstore"
@@ -64,29 +65,30 @@ var spanKindToKusto = map[string]string{
 	"internal": "SPAN_KIND_INTERNAL",
 }
 
-// buildTagFilter returns a KQL filter clause for a tag key/value pair.
+// addTagFilter appends a KQL filter clause for a tag key/value pair to the builder.
 // Well-known synthetic tags (otel.status_code, error, span.kind) are mapped to native Kusto columns
 // in addition to TraceAttributes/ResourceAttributes, since they may not be stored as span attributes.
-func buildTagFilter(k, v string) string {
+// Tag keys and values are added as escaped string literals.
+func addTagFilter(b *kql.Builder, k, v string) *kql.Builder {
+	b = b.AddLiteral(" | where ")
 	switch k {
 	case "otel.status_code":
 		if kustoVal, ok := otelStatusCodeToKusto[v]; ok {
-			return fmt.Sprintf(" | where SpanStatus == '%s' or TraceAttributes['%s'] == '%s' or ResourceAttributes['%s'] == '%s'", kustoVal, k, v, k, v)
+			b = b.AddLiteral("SpanStatus == ").AddUnsafe(kqlstring.Quote(kustoVal)).AddLiteral(" or ")
 		}
-		return fmt.Sprintf(" | where TraceAttributes['%s'] == '%s' or ResourceAttributes['%s'] == '%s'", k, v, k, v)
 	case "error":
 		if v == "true" {
-			return fmt.Sprintf(" | where SpanStatus == 'STATUS_CODE_ERROR' or TraceAttributes['%s'] == '%s' or ResourceAttributes['%s'] == '%s'", k, v, k, v)
+			b = b.AddLiteral("SpanStatus == 'STATUS_CODE_ERROR' or ")
 		}
-		return fmt.Sprintf(" | where TraceAttributes['%s'] == '%s' or ResourceAttributes['%s'] == '%s'", k, v, k, v)
 	case "span.kind":
 		if kustoVal, ok := spanKindToKusto[v]; ok {
-			return fmt.Sprintf(" | where SpanKind == '%s' or TraceAttributes['%s'] == '%s' or ResourceAttributes['%s'] == '%s'", kustoVal, k, v, k, v)
+			b = b.AddLiteral("SpanKind == ").AddUnsafe(kqlstring.Quote(kustoVal)).AddLiteral(" or ")
 		}
-		return fmt.Sprintf(" | where TraceAttributes['%s'] == '%s' or ResourceAttributes['%s'] == '%s'", k, v, k, v)
-	default:
-		return fmt.Sprintf(" | where TraceAttributes['%s'] == '%s' or ResourceAttributes['%s'] == '%s'", k, v, k, v)
 	}
+	// kqlstring.Quote is used instead of AddString, whose escaping of non-BMP characters is invalid KQL.
+	qk, qv := kqlstring.Quote(k), kqlstring.Quote(v)
+	return b.AddLiteral("TraceAttributes[").AddUnsafe(qk).AddLiteral("] == ").AddUnsafe(qv).
+		AddLiteral(" or ResourceAttributes[").AddUnsafe(qk).AddLiteral("] == ").AddUnsafe(qv)
 }
 
 // GetTrace finds trace by TraceID
@@ -246,7 +248,7 @@ func (r *kustoSpanReader) FindTraceIDs(ctx context.Context, query *spanstore.Tra
 
 	if query.Tags != nil {
 		for k, v := range query.Tags {
-			kustoStmt = kustoStmt.AddUnsafe(buildTagFilter(k, v))
+			kustoStmt = addTagFilter(kustoStmt, k, v)
 		}
 	}
 
@@ -325,7 +327,7 @@ func (r *kustoSpanReader) FindTraces(ctx context.Context, query *spanstore.Trace
 
 	if query.Tags != nil {
 		for k, v := range query.Tags {
-			kustoStmt = kustoStmt.AddUnsafe(buildTagFilter(k, v))
+			kustoStmt = addTagFilter(kustoStmt, k, v)
 		}
 	}
 

@@ -9,6 +9,7 @@ import (
 	"github.com/Azure/azure-kusto-go/azkustodata"
 	"github.com/Azure/azure-kusto-go/azkustodata/kql"
 	"github.com/Azure/azure-kusto-go/azkustodata/query"
+	"github.com/dodopizza/jaeger-kusto/internal/kqlstring"
 	"github.com/hashicorp/go-hclog"
 )
 
@@ -216,15 +217,10 @@ func containsSpanName(groupBy []string) bool {
 	return false
 }
 
-func escapeKustoString(s string) string {
-	// In KQL, single quotes inside single-quoted string literals are escaped by doubling them.
-	return strings.ReplaceAll(s, "'", "''")
-}
-
 func quoteStrings(ss []string) []string {
 	result := make([]string, len(ss))
 	for i, s := range ss {
-		result[i] = fmt.Sprintf("'%s'", escapeKustoString(s))
+		result[i] = fmt.Sprintf("'%s'", kqlstring.Escape(s))
 	}
 	return result
 }
